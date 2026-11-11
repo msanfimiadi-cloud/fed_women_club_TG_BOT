@@ -3,6 +3,9 @@ from __future__ import annotations
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+EXIT_ADMIN = "Выйти из режима администратора"
+ENTER_ADMIN = "Войти в режим администратора"
+
 
 def main_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
@@ -15,6 +18,7 @@ def main_menu() -> ReplyKeyboardMarkup:
             [KeyboardButton(text="🎁 Создать розыгрыш"), KeyboardButton(text="📋 Список розыгрышей")],
             [KeyboardButton(text="🌐 Открыть приложение"), KeyboardButton(text="🏠 Управление главной")],
             [KeyboardButton(text="❌ Отмена")],
+            [KeyboardButton(text=EXIT_ADMIN)],
         ],
         resize_keyboard=True,
     )

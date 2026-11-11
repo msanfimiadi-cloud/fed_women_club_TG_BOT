@@ -22,6 +22,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from aiogram.client.default import DefaultBotProperties
 
 from .config import Settings, load_settings
+from .keyboards import ENTER_ADMIN, EXIT_ADMIN
 from .keyboards import (
     banner_actions_keyboard,
     banner_delete_confirm_keyboard,
@@ -215,7 +216,7 @@ async def send_telegram_message(
             await asyncio.sleep(0.5 * (attempt + 1))
 
 
-def public_onboarding_keyboard(*, advertiser: bool = False) -> ReplyKeyboardMarkup:
+def public_onboarding_keyboard(*, advertiser: bool = False, admin: bool = False) -> ReplyKeyboardMarkup:
     buttons = [
         [KeyboardButton(text="🌸 Открыть в Telegram", web_app=WebAppInfo(url=_browser_app_public_url))],
         [KeyboardButton(text=PUBLIC_APP_BUTTON_TEXT)],
@@ -223,6 +224,8 @@ def public_onboarding_keyboard(*, advertiser: bool = False) -> ReplyKeyboardMark
     ]
     if advertiser:
         buttons.append([KeyboardButton(text=ADVERTISER_STATS_BUTTON_TEXT)])
+    if admin:
+        buttons.append([KeyboardButton(text=ENTER_ADMIN)])
     return ReplyKeyboardMarkup(
         keyboard=buttons,
         resize_keyboard=True,
@@ -249,6 +252,33 @@ def public_social_keyboard() -> InlineKeyboardMarkup:
 
 def is_admin_user(user: Any, admin_ids: set[int] | frozenset[int]) -> bool:
     return user is not None and user.id in set(admin_ids)
+
+
+def admin_mode_enabled(user: Any, admin_ids) -> bool:
+    return is_admin_user(user, admin_ids) and not get_notification_store().admin_client_mode(user.id)
+
+
+class AdminModeMiddleware(BaseMiddleware):
+    """Handle mode buttons before unfinished admin/partner forms consume them."""
+    async def __call__(self, handler, event, data):
+        text = (event.text or "").strip()
+        command = text.split(maxsplit=1)[0].split("@")[0] if text else ""
+        if text not in {ENTER_ADMIN, EXIT_ADMIN} and command != "/admin":
+            return await handler(event, data)
+        settings = data.get("settings")
+        if settings is None or not is_admin_user(event.from_user, settings.telegram_admin_ids) or event.chat.type != "private":
+            await event.answer("Нет доступа.")
+            return
+        leaving = text == EXIT_ADMIN
+        get_notification_store().set_admin_client_mode(event.from_user.id, leaving)
+        state = data.get("state")
+        if state is not None:
+            await state.clear()
+        if leaving:
+            await event.answer("Вы вышли из режима администратора. Теперь доступно обычное меню клиента и вход для партнёров.",
+                reply_markup=public_onboarding_keyboard(admin=True, advertiser=get_notification_store().is_advertiser(event.from_user.id)))
+        else:
+            await event.answer("Админ-бот Bloom Club. Выберите действие.", reply_markup=main_menu())
 
 
 def is_public_onboarding_event(event: TelegramObject) -> bool:
@@ -279,7 +309,7 @@ class AdminOnlyMiddleware(BaseMiddleware):
             and get_notification_store().is_advertiser(user.id)
         ):
             return await handler(event, data)
-        if not is_admin_user(user, self._admin_ids):
+        if not admin_mode_enabled(user, self._admin_ids):
             if isinstance(event, Message):
                 await event.answer("Нет доступа.")
             elif isinstance(event, CallbackQuery):
@@ -305,7 +335,7 @@ class AdminMenuNavigationMiddleware(BaseMiddleware):
         # must never gain access to the administrative navigation path.
         if (
             settings is not None
-            and is_admin_user(event.from_user, settings.telegram_admin_ids)
+            and admin_mode_enabled(event.from_user, settings.telegram_admin_ids)
             and state is not None
             and (text in self._menu_texts or is_cancel)
         ):
@@ -315,6 +345,7 @@ class AdminMenuNavigationMiddleware(BaseMiddleware):
         return await handler(event, data)
 
 
+router.message.outer_middleware(AdminModeMiddleware())
 router.message.outer_middleware(AdminMenuNavigationMiddleware())
 
 
@@ -483,8 +514,12 @@ async def start(message: Message, state: FSMContext, settings: Settings) -> None
     if token:
         await handle_booking_notification_link(message, settings, token)
         return
-    if is_admin_user(message.from_user, settings.telegram_admin_ids):
+    if admin_mode_enabled(message.from_user, settings.telegram_admin_ids):
         await message.answer("Админ-бот Bloom Club. Выберите действие.", reply_markup=main_menu())
+        return
+    if is_admin_user(message.from_user, settings.telegram_admin_ids):
+        await send_telegram_message(message.answer, PUBLIC_ONBOARDING_TEXT,
+            reply_markup=public_onboarding_keyboard(admin=True, advertiser=get_notification_store().is_advertiser(message.from_user.id)))
         return
     user = message.from_user
     store = get_notification_store()
@@ -3473,6 +3508,7 @@ async def main() -> None:
     _browser_app_public_url = settings.browser_app_public_url
     dp = Dispatcher(storage=MemoryStorage(), settings=settings)
     from .partner_confirmation import router as confirmation_router
+    confirmation_router.message.outer_middleware(AdminModeMiddleware())
     confirmation_router.message.outer_middleware(AdminMenuNavigationMiddleware())
     dp.include_router(confirmation_router)
     router.message.middleware(AdminOnlyMiddleware(settings.telegram_admin_ids))

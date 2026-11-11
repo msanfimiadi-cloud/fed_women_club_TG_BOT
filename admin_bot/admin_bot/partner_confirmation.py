@@ -9,6 +9,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message, CallbackQuery, ReplyKeyboardMarkup, KeyboardButton
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+from .keyboards import ENTER_ADMIN
 
 CREATE = "Создать кабинет для подтверждения привилегий партнёров"
 ENTER = "Режим подтверждения привилегий для ПАРТНЁРОВ"
@@ -80,9 +81,15 @@ router.message.middleware(Errors())
 router.callback_query.middleware(Errors())
 
 
-def menu():
-    return ReplyKeyboardMarkup(keyboard=[
-        [KeyboardButton(text=CONFIRM)], [KeyboardButton(text=EXIT)]], resize_keyboard=True)
+def can_return_to_admin(event, settings):
+    return settings is not None and event.from_user.id in settings.telegram_admin_ids
+
+
+def menu(*, admin=False):
+    rows = [[KeyboardButton(text=CONFIRM)], [KeyboardButton(text=EXIT)]]
+    if admin:
+        rows.append([KeyboardButton(text=ENTER_ADMIN)])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 
 def identity(event):
@@ -90,7 +97,8 @@ def identity(event):
 
 
 def admin_allowed(event, settings):
-    return event.from_user.id in settings.telegram_admin_ids
+    from .bot import admin_mode_enabled
+    return admin_mode_enabled(event.from_user, settings.telegram_admin_ids)
 
 
 async def page(message, settings, number):
@@ -168,14 +176,14 @@ async def leave(message: Message, state: FSMContext, settings):
     await api(settings, "POST", "/logout", identity(message))
     await state.clear()
     from .bot import public_onboarding_keyboard
-    await message.answer("Вы вышли из партнёрского доступа.", reply_markup=public_onboarding_keyboard())
+    await message.answer("Вы вышли из партнёрского доступа.", reply_markup=public_onboarding_keyboard(admin=can_return_to_admin(message, settings)))
 
 
 @router.message(StateFilter(Flow.login, Flow.member, Flow.select_offer, Flow.confirm, Flow.admin_code), F.text == "/cancel")
-async def cancel(message: Message, state: FSMContext):
+async def cancel(message: Message, state: FSMContext, settings=None):
     await state.clear()
     from .bot import public_onboarding_keyboard
-    await message.answer("Действие отменено.", reply_markup=public_onboarding_keyboard())
+    await message.answer("Действие отменено.", reply_markup=public_onboarding_keyboard(admin=can_return_to_admin(message, settings)))
 
 
 @router.message(Flow.login, F.text, ~F.text.startswith("/"), F.text != CONFIRM)
@@ -193,15 +201,15 @@ async def login(message: Message, state: FSMContext, settings):
         except Exception:
             pass
     await state.clear()
-    await message.answer(f"Партнёрский доступ: {escape(result['partner_name'])}.", reply_markup=menu())
+    await message.answer(f"Партнёрский доступ: {escape(result['partner_name'])}.", reply_markup=menu(admin=can_return_to_admin(message, settings)))
 
 
 @router.message(F.text == CONFIRM)
-async def start_confirmation(message: Message, state: FSMContext):
+async def start_confirmation(message: Message, state: FSMContext, settings=None):
     await state.clear()
     await state.set_state(Flow.member)
     await message.answer("Введите шестизначный код купона, который показывает клиент. Это код привилегии, а не номер участницы. /cancel — отмена.",
-        reply_markup=menu())
+        reply_markup=menu(admin=can_return_to_admin(message, settings)))
 
 
 @router.message(Flow.member, F.text, ~F.text.startswith("/"))
@@ -352,11 +360,11 @@ async def review_amount(callback: CallbackQuery, state: FSMContext, settings):
 
 
 @router.callback_query(Flow.confirm, F.data == "pcab:cancel")
-async def cancel_confirmation(callback: CallbackQuery, state: FSMContext):
+async def cancel_confirmation(callback: CallbackQuery, state: FSMContext, settings=None):
     await state.clear()
     await callback.answer()
     await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.message.answer("Подтверждение отменено. Если сумма неверна, попросите клиента открыть новый купон с правильной суммой.", reply_markup=menu())
+    await callback.message.answer("Подтверждение отменено. Если сумма неверна, попросите клиента открыть новый купон с правильной суммой.", reply_markup=menu(admin=can_return_to_admin(callback, settings)))
 
 
 @router.callback_query(Flow.confirm, F.data.startswith("pcab:confirm:"))
@@ -378,7 +386,7 @@ async def confirm(callback: CallbackQuery, state: FSMContext, settings):
     await state.clear()
     await callback.message.edit_reply_markup(reply_markup=None)
     await callback.message.answer("Привилегия подтверждена. Запись сохранена в статистике Bloom Club.",
-        reply_markup=menu())
+        reply_markup=menu(admin=can_return_to_admin(callback, settings)))
 
 
 @router.callback_query(F.data.startswith("pcab:"))

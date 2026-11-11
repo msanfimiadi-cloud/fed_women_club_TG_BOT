@@ -12,6 +12,7 @@ class NotificationStore:
         self._database_path = Path(database_path)
         self._database_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as connection:
+            connection.execute("CREATE TABLE IF NOT EXISTS bot_admin_view (telegram_user_id INTEGER PRIMARY KEY, client_mode INTEGER NOT NULL DEFAULT 0)")
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS bot_started_users (
@@ -83,6 +84,15 @@ class NotificationStore:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
+
+    def admin_client_mode(self, user_id: int) -> bool:
+        with self._connect() as connection:
+            row = connection.execute("SELECT client_mode FROM bot_admin_view WHERE telegram_user_id = ?", (user_id,)).fetchone()
+            return bool(row and row[0])
+
+    def set_admin_client_mode(self, user_id: int, enabled: bool) -> None:
+        with self._connect() as connection:
+            connection.execute("INSERT INTO bot_admin_view VALUES (?, ?) ON CONFLICT(telegram_user_id) DO UPDATE SET client_mode = excluded.client_mode", (user_id, int(enabled)))
 
     def register_user(
         self,

@@ -28,7 +28,7 @@ def test_public_onboarding_bypasses_admin_only_middleware():
     assert 'text == "/start" or text.startswith("/start ")' in bot
     assert "text in {PUBLIC_APP_BUTTON_TEXT, LEGACY_PUBLIC_APP_BUTTON_TEXT}" in bot
     assert "if is_public_onboarding_event(event):\n            return await handler(event, data)" in bot
-    assert "if not is_admin_user(user, self._admin_ids):" in bot
+    assert "if not admin_mode_enabled(user, self._admin_ids):" in bot
 
 
 def test_non_admin_start_gets_public_welcome_not_admin_menu():
