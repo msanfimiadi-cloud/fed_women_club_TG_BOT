@@ -44,7 +44,9 @@ def test_public_start_explains_trial_login_installation_and_social_channels():
     bot = read("admin_bot/bot.py")
 
     for marker in (
-        "15 дней бесплатно",
+        "7 дней бесплатно",
+        "Прямо внутри Telegram",
+        "приложение откроется внутри мессенджера",
         "Как войти в приложение",
         "код — он действует 5 минут",
         "привязан к этому Telegram-профилю",
