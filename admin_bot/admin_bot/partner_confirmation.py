@@ -1,6 +1,7 @@
 """Private-chat-only confirmation flow, separate from admin content forms."""
 from html import escape
 from decimal import Decimal, InvalidOperation
+from uuid import uuid4
 import asyncio
 import httpx
 from aiogram import Router, F, BaseMiddleware
@@ -179,7 +180,7 @@ async def leave(message: Message, state: FSMContext, settings):
     await message.answer("Вы вышли из партнёрского доступа.", reply_markup=public_onboarding_keyboard(admin=can_return_to_admin(message, settings)))
 
 
-@router.message(StateFilter(Flow.login, Flow.member, Flow.select_offer, Flow.confirm, Flow.admin_code), F.text == "/cancel")
+@router.message(StateFilter(Flow.login, Flow.member, Flow.select_offer, Flow.confirm, Flow.amount, Flow.admin_code), F.text == "/cancel")
 async def cancel(message: Message, state: FSMContext, settings=None):
     await state.clear()
     from .bot import public_onboarding_keyboard
@@ -207,6 +208,7 @@ async def login(message: Message, state: FSMContext, settings):
 @router.message(F.text == CONFIRM)
 async def start_confirmation(message: Message, state: FSMContext, settings=None):
     await state.clear()
+    await state.update_data(operation_id=uuid4().hex)
     await state.set_state(Flow.member)
     await message.answer("Введите шестизначный код купона, который показывает клиент. Это код привилегии, а не номер участницы. /cancel — отмена.",
         reply_markup=menu(admin=can_return_to_admin(message, settings)))
@@ -218,14 +220,18 @@ async def lookup(message: Message, state: FSMContext, settings):
     if len(number) != 6 or not number.isascii() or not number.isdigit():
         await message.answer("Введите ровно 6 цифр, например 000049.")
         return
+    await state.update_data(operation_id=uuid4().hex)
+    before = await dialogue_snapshot(state)
     result = await api(settings, "POST", "/coupon", {**identity(message), "code": number})
+    if before != await dialogue_snapshot(state):
+        return
     if not result["subscription_active"]:
         await message.answer("Подписка неактивна — подтверждение недоступно.")
         return
     await state.update_data(token=result["token"], repeat=bool(result["used_today"]), amount_revision=result.get("amount_revision", 0))
     if result.get("requires_order_amount"):
         await state.set_state(Flow.amount)
-        await message.answer(f"Услуга: {escape(result['title'])}\nВведите фактическую стоимость покупки или услуги БЕЗ учёта скидки Bloom Club, в рублях. Скидку бот рассчитает автоматически. Например: 10000.")
+        await message.answer(f"Код купона {number} принят.\nУслуга: {escape(result['title'])}\nВведите фактическую стоимость покупки или услуги БЕЗ учёта скидки Bloom Club, в рублях. Скидку бот рассчитает автоматически. Например: 10000.\nКод купона повторно вводить не нужно. /cancel — отмена.")
         return
     await state.set_state(Flow.confirm)
     warning = ("\n\nСегодня уже было подтверждение. Подтверждайте только ДРУГУЮ покупку."
@@ -300,6 +306,10 @@ async def show_amount_result(message, state, result):
 _amount_waiters = set()
 
 
+async def dialogue_snapshot(state):
+    return await state.get_state(), await state.get_data()
+
+
 async def wait_for_amount(message, state, settings, token, revision):
     # Persistent agreement lives in the backend. The check button also works after a lost notification.
     for _ in range(300):
@@ -312,7 +322,7 @@ async def wait_for_amount(message, state, settings, token, revision):
         except ApiError:
             return
         current = await state.get_data()
-        if current.get('token') != token or current.get('amount_revision') != revision or await state.get_state() != Flow.confirm.state:
+        if current != data or await state.get_state() != Flow.confirm.state:
             return
         if result['amount_revision'] != revision:
             return
@@ -323,7 +333,11 @@ async def wait_for_amount(message, state, settings, token, revision):
 
 @router.message(Flow.amount, F.text, ~F.text.startswith('/'))
 async def submit_amount(message: Message, state: FSMContext, settings):
-    raw = message.text.strip().replace(' ', '').replace(',', '.')
+    raw = message.text.strip()
+    explicit_amount = raw.casefold().startswith('сумма ')
+    if explicit_amount:
+        raw = raw[6:]
+    raw = raw.replace(' ', '').replace('\u00a0', '').replace('\u202f', '').replace(',', '.')
     try:
         amount = Decimal(raw)
         if not amount.is_finite() or amount <= 0 or amount > 1000000 or amount.as_tuple().exponent < -2:
@@ -331,9 +345,20 @@ async def submit_amount(message: Message, state: FSMContext, settings):
     except (InvalidOperation, ValueError):
         await message.answer('Введите сумму БЕЗ скидки от 0,01 до 1 000 000 ₽, не более двух знаков после запятой.')
         return
+    if not explicit_amount and ((raw.isascii() and raw.isdigit() and len(raw) == 6)
+                                or (amount == amount.to_integral_value() and 100000 <= amount <= 999999)):
+        await message.answer(
+            f'Вы ввели {money(amount)}. Это похоже на шестизначный код купона.\n'
+            'Сейчас нужна стоимость услуги БЕЗ скидки, а не код.\n'
+            f'Если стоимость действительно такая, отправьте: Сумма {amount:f}\n'
+            'Для другого купона нажмите «Подтвердить привилегию».')
+        return
+    before = await dialogue_snapshot(state)
     data = await state.get_data()
     result = await api(settings, 'POST', '/coupon/amount', {**identity(message), 'token': data['token'],
         'order_amount': str(amount), 'amount_revision': data['amount_revision']})
+    if before != await dialogue_snapshot(state):
+        return
     await show_amount_result(message, state, result)
     if result['amount_review_status'] == 'pending':
         task = asyncio.create_task(wait_for_amount(message, state, settings, result['token'], result['amount_revision']))
@@ -349,8 +374,11 @@ async def review_amount(callback: CallbackQuery, state: FSMContext, settings):
     if token != data.get('token'):
         await callback.answer('Откройте купон заново.', show_alert=True)
         return
+    before = await dialogue_snapshot(state)
     result = await api(settings, 'POST', '/coupon/status', {**identity(callback), 'token': token})
     await callback.answer()
+    if before != await dialogue_snapshot(state):
+        return
     if callback.data.startswith('pcab:amount:'):
         await state.update_data(amount_revision=result['amount_revision'])
         await state.set_state(Flow.amount)
@@ -374,10 +402,13 @@ async def confirm(callback: CallbackQuery, state: FSMContext, settings):
     if parts[2] != data.get("token") or (parts[3] == "1" and not data.get("repeat")):
         await callback.answer("Откройте новое подтверждение.", show_alert=True)
         return
+    before = await dialogue_snapshot(state)
     result = await api(settings, "POST", "/coupon/confirm", {**identity(callback),
         "token": data["token"], "allow_repeat": parts[3] == "1",
         "amount_revision": int(parts[4]) if len(parts) > 4 else None})
     await callback.answer()
+    if before != await dialogue_snapshot(state):
+        return
     if result.get("repeat_confirmation_required"):
         await state.update_data(repeat=True)
         await callback.message.answer("Сегодня уже было подтверждение. Это другая покупка?",

@@ -1,4 +1,5 @@
 import asyncio
+import pytest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from aiogram.fsm.context import FSMContext
@@ -190,6 +191,71 @@ def test_real_router_does_not_request_codes_in_group(monkeypatch):
             state=s, raw_state=None, settings=SimpleNamespace(telegram_admin_ids={99}))
         assert await s.get_state() is None
         answers.assert_not_awaited()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('text', ['655490', '000049', '655 490,00', '6.5549e5'])
+def test_coupon_like_amount_is_not_sent_to_backend(monkeypatch, text):
+    async def run():
+        api = AsyncMock()
+        monkeypatch.setattr(mod, 'api', api)
+        s = state()
+        await s.set_state(mod.Flow.amount)
+        await s.update_data(token='a'*32, amount_revision=0)
+        message = event(text=text)
+        await mod.submit_amount(message, s, None)
+        api.assert_not_awaited()
+        assert 'Это похоже' in message.answer.call_args.args[0]
+        assert await s.get_state() == mod.Flow.amount.state
+    asyncio.run(run())
+
+
+def test_explicit_large_amount_is_allowed(monkeypatch):
+    async def run():
+        api = AsyncMock(return_value={'token': 'a'*32, 'used_today': 0,
+            'name': 'Анна', 'title': 'Карта', 'amount_revision': 1,
+            'amount_review_status': 'matched', 'base_price': '100000',
+            'final_price': '90000', 'saving_amount': '10000'})
+        monkeypatch.setattr(mod, 'api', api)
+        s = state()
+        await s.set_state(mod.Flow.amount)
+        await s.update_data(token='a'*32, amount_revision=0)
+        await mod.submit_amount(event(text='Сумма 100000'), s, None)
+        assert api.call_args.args[3]['order_amount'] == '100000'
+        assert await s.get_state() == mod.Flow.confirm.state
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('action', ['lookup', 'amount', 'review', 'confirm'])
+def test_late_response_does_not_change_new_dialogue(monkeypatch, action):
+    async def run():
+        s = state()
+        await s.set_state(mod.Flow.member if action == 'lookup' else
+                          mod.Flow.amount if action == 'amount' else mod.Flow.confirm)
+        await s.update_data(token='a'*32, amount_revision=0)
+        started, release = asyncio.Event(), asyncio.Event()
+        async def delayed_api(*args, **kwargs):
+            started.set()
+            await release.wait()
+            return {'ok': True, 'token': 'a'*32, 'subscription_active': True,
+                'name': 'Анна', 'title': 'Карта', 'used_today': 0,
+                'amount_revision': 1, 'amount_review_status': 'matched'}
+        monkeypatch.setattr(mod, 'api', delayed_api)
+        message = event(text='123456' if action == 'lookup' else '10000')
+        message.edit_reply_markup = AsyncMock()
+        callback = SimpleNamespace(from_user=message.from_user, message=message,
+            data=('pcab:check:' if action == 'review' else 'pcab:confirm:') + 'a'*32 +
+                 (':0:0' if action == 'confirm' else ''), answer=AsyncMock())
+        handler = {'lookup': mod.lookup, 'amount': mod.submit_amount,
+                   'review': mod.review_amount, 'confirm': mod.confirm}[action]
+        task = asyncio.create_task(handler(message if action in ('lookup', 'amount') else callback, s, None))
+        await started.wait()
+        await mod.start_confirmation(event(), s)
+        expected = await mod.dialogue_snapshot(s)
+        release.set()
+        await task
+        assert await mod.dialogue_snapshot(s) == expected
+        message.answer.assert_not_awaited()
     asyncio.run(run())
 
 

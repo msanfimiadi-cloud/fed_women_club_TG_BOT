@@ -17,7 +17,7 @@ from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError, TelegramNetworkError, TelegramRetryAfter
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, Message, ReplyKeyboardMarkup, TelegramObject, WebAppInfo
 from aiogram.client.default import DefaultBotProperties
 
@@ -3508,7 +3508,7 @@ async def main() -> None:
     _content_api = ContentAdminApiClient(settings.web_content_api_base_url, settings.telegram_admin_api_token, settings.telegram_catalog_api_base_url)
     _login_code = LoginCodeClient(settings.web_api_base_url, settings.bot_service_token)
     _browser_app_public_url = settings.browser_app_public_url
-    dp = Dispatcher(storage=MemoryStorage(), settings=settings)
+    dp = Dispatcher(storage=MemoryStorage(), events_isolation=SimpleEventIsolation(), settings=settings)
     from .partner_confirmation import router as confirmation_router
     confirmation_router.message.outer_middleware(AdminModeMiddleware())
     confirmation_router.message.outer_middleware(AdminMenuNavigationMiddleware())
