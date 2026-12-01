@@ -202,7 +202,7 @@ async def login(message: Message, state: FSMContext, settings):
         except Exception:
             pass
     await state.clear()
-    await message.answer(f"Партнёрский доступ: {escape(result['partner_name'])}.", reply_markup=menu(admin=can_return_to_admin(message, settings)))
+    await message.answer(f"Вы вошли в партнёрский кабинет: {escape(result['partner_name'])}.", reply_markup=menu(admin=can_return_to_admin(message, settings)))
 
 
 @router.message(F.text == CONFIRM)
